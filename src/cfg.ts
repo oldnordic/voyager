@@ -1,479 +1,322 @@
+/**
+ * CFG Viewer - Webview panel for control flow graph visualization
+ */
+
 import * as vscode from 'vscode';
-import { MirageRunner, CfgData, PathData, DominatorData, LoopData } from './cliRunner';
-import { getBinaryPath } from './platform';
-import { existsSync } from 'fs';
+import { MirageRunner } from './cliRunner';
 
-/**
- * CFG View Mode
- */
-export enum CfgViewMode {
-    Graph = 'graph',
-    Paths = 'paths',
-    Dominators = 'dominators',
-    Loops = 'loops'
-}
-
-/**
- * CFG Panel - Manages CFG visualization via Mirage
- */
 export class CfgPanel {
-    private runner: MirageRunner;
-    private currentFunction?: string;
-    private currentMode: CfgViewMode = CfgViewMode.Graph;
-    private currentData?: CfgData | PathData | DominatorData | LoopData;
-    private panel?: vscode.WebviewPanel;
-    private outputChannel: vscode.OutputChannel;
+  public static currentPanel: CfgPanel | undefined;
+  private readonly _panel: vscode.WebviewPanel;
+  private _disposables: vscode.Disposable[] = [];
+  private mirage: MirageRunner;
 
-    constructor() {
-        const config = vscode.workspace.getConfiguration('voyager');
-        const dbPath = config.get<string>('database.path') || '.codemcp/codegraph.db';
-        this.runner = new MirageRunner(dbPath);
-        this.outputChannel = vscode.window.createOutputChannel('Voyager CFG');
+  public static createOrShow(extensionUri: vscode.Uri, dbPath: string, functionName?: string) {
+    const column = vscode.window.activeTextEditor
+      ? vscode.window.activeTextEditor.viewColumn
+      : undefined;
+
+    // If we already have a panel, show it
+    if (CfgPanel.currentPanel) {
+      CfgPanel.currentPanel._panel.reveal(column);
+      if (functionName) {
+        CfgPanel.currentPanel.loadCfg(functionName);
+      }
+      return;
     }
 
-    /**
-     * Open CFG viewer for a function
-     */
-    async openCfg(functionName?: string): Promise<void> {
-        if (!this.checkBinary()) {
-            return;
-        }
+    // Otherwise, create a new panel
+    const panel = vscode.window.createWebviewPanel(
+      'voyagerCfg',
+      'Voyager CFG',
+      column || vscode.ViewColumn.One,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [extensionUri]
+      }
+    );
 
-        // Get function name if not provided
-        if (!functionName) {
-            functionName = await this.promptForFunction();
-            if (!functionName) {
-                return; // User cancelled
-            }
-        }
+    CfgPanel.currentPanel = new CfgPanel(panel, extensionUri, dbPath, functionName);
+  }
 
-        this.currentFunction = functionName;
+  private constructor(
+    panel: vscode.WebviewPanel,
+    private readonly _extensionUri: vscode.Uri,
+    dbPath: string,
+    functionName?: string
+  ) {
+    this._panel = panel;
+    this.mirage = new MirageRunner(dbPath);
 
-        // Ask for view mode
-        const mode = await this.promptForMode();
-        if (!mode) {
-            return;
-        }
+    // Set initial content
+    this._update();
 
-        this.currentMode = mode;
-
-        // Fetch and display CFG data
-        await this.fetchAndDisplay();
+    // Load CFG if function name provided
+    if (functionName) {
+      this.loadCfg(functionName);
     }
 
-    /**
-     * Switch view mode for current function
-     */
-    async switchMode(mode: CfgViewMode): Promise<void> {
-        if (!this.currentFunction) {
-            vscode.window.showWarningMessage('No function loaded. Use "Show CFG" command first.');
+    // Listen for when the panel is disposed
+    this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
+
+    // Handle messages from the webview
+    this._panel.webview.onDidReceiveMessage(
+      message => {
+        switch (message.command) {
+          case 'loadFunction':
+            this.loadCfg(message.functionName);
+            return;
+          case 'showPaths':
+            this.showExecutionPaths(message.functionName);
             return;
         }
+      },
+      null,
+      this._disposables
+    );
+  }
 
-        this.currentMode = mode;
-        await this.fetchAndDisplay();
-    }
-
-    /**
-     * Prompt user for function name
-     */
-    private async promptForFunction(): Promise<string | undefined> {
-        // Try to get function from current cursor position
-        const editor = vscode.window.activeTextEditor;
-        let defaultName = '';
-
-        if (editor) {
-            const document = editor.document;
-            const position = editor.selection.active;
-            const line = document.lineAt(position).text;
-
-            // Simple heuristic: find function-like name on current line
-            const fnMatch = line.match(/(fn\s+|func\s+|function\s+)?([A-Za-z_][A-Za-z0-9_]*)/);
-            if (fnMatch) {
-                defaultName = fnMatch[2];
-            }
-        }
-
-        return await vscode.window.showInputBox({
-            placeHolder: 'my_crate::function_name',
-            prompt: 'Enter fully qualified function name (e.g., my_crate::module::function)',
-            value: defaultName
+  public async loadCfg(functionName: string): Promise<void> {
+    try {
+      this._panel.title = `CFG: ${functionName}`;
+      
+      const result = this.mirage.cfg(functionName);
+      
+      if (!result.success || !result.data) {
+        this._panel.webview.postMessage({
+          command: 'showError',
+          text: result.error?.message || 'Failed to load CFG'
         });
+        return;
+      }
+
+      const data = result.data as any;
+      const dot = this.convertToDot(data, functionName);
+
+      this._panel.webview.postMessage({
+        command: 'showGraph',
+        dot: dot,
+        functionName: functionName
+      });
+    } catch (error) {
+      this._panel.webview.postMessage({
+        command: 'showError',
+        text: `Error: ${error}`
+      });
+    }
+  }
+
+  private async showExecutionPaths(functionName: string): Promise<void> {
+    try {
+      const result = this.mirage.paths(functionName);
+      
+      if (!result.success || !result.data) {
+        vscode.window.showErrorMessage('Failed to load execution paths');
+        return;
+      }
+
+      const data = result.data as any;
+      const paths = data.paths || [];
+      
+      vscode.window.showInformationMessage(
+        `Found ${paths.length} execution path(s) through ${functionName}`
+      );
+    } catch (error) {
+      vscode.window.showErrorMessage(`Error: ${error}`);
+    }
+  }
+
+  private convertToDot(data: any, functionName: string): string {
+    // Convert mirage CFG data to DOT format
+    let dot = `digraph CFG {\n`;
+    dot += `  rankdir=TB;\n`;
+    dot += `  node [shape=box, style=rounded, fontname="Helvetica"];\n`;
+    dot += `  label="${functionName}";\n`;
+    dot += `  labelloc=t;\n\n`;
+
+    // Add nodes
+    const blocks = data.blocks || [];
+    for (const block of blocks) {
+      const label = block.label || `Block ${block.id}`;
+      const color = block.is_entry ? 'lightgreen' : (block.is_exit ? 'lightcoral' : 'lightblue');
+      dot += `  "${block.id}" [label="${label}", fillcolor=${color}, style=filled];\n`;
     }
 
-    /**
-     * Prompt user for view mode
-     */
-    private async promptForMode(): Promise<CfgViewMode | undefined> {
-        const options = [
-            { label: 'Control Flow Graph', value: CfgViewMode.Graph, description: 'Visualize CFG blocks and edges' },
-            { label: 'Execution Paths', value: CfgViewMode.Paths, description: 'List all execution paths' },
-            { label: 'Dominator Tree', value: CfgViewMode.Dominators, description: 'Show dominator relationships' },
-            { label: 'Loops', value: CfgViewMode.Loops, description: 'Show natural loops' }
-        ];
+    dot += '\n';
 
-        const selected = await vscode.window.showQuickPick(options, {
-            placeHolder: 'Select view mode',
-            title: 'CFG View Mode'
-        });
-
-        return selected?.value as CfgViewMode;
+    // Add edges
+    const edges = data.edges || [];
+    for (const edge of edges) {
+      const style = edge.kind === 'conditional' ? 'dashed' : 'solid';
+      dot += `  "${edge.from}" -> "${edge.to}" [style=${style}];\n`;
     }
 
-    /**
-     * Fetch CFG data and display in webview
-     */
-    private async fetchAndDisplay(): Promise<void> {
-        let result: any;
+    dot += '}';
+    return dot;
+  }
 
-        switch (this.currentMode) {
-            case CfgViewMode.Graph:
-                result = this.runner.cfg(this.currentFunction);
-                break;
-            case CfgViewMode.Paths:
-                result = this.runner.paths(this.currentFunction);
-                break;
-            case CfgViewMode.Dominators:
-                result = this.runner.dominators(this.currentFunction);
-                break;
-            case CfgViewMode.Loops:
-                result = this.runner.loops(this.currentFunction);
-                break;
-        }
+  private _update() {
+    const webview = this._panel.webview;
+    webview.html = this._getHtmlForWebview(webview);
+  }
 
-        if (!result.success) {
-            this.outputChannel.appendLine(`CFG fetch failed: ${result.error?.message || 'Unknown error'}`);
-            this.outputChannel.show(true);
-            vscode.window.showErrorMessage(`Failed to load CFG: ${result.error?.message || 'Unknown error'}`);
-            this.currentData = undefined;
-            return;
-        }
-
-        this.currentData = result.data;
-        await this.showWebview();
-    }
-
-    /**
-     * Create or update webview panel
-     */
-    private async showWebview(): Promise<void> {
-        if (!this.panel) {
-            this.panel = vscode.window.createWebviewPanel(
-                'voyager.cfg',
-                `CFG: ${this.currentFunction}`,
-                vscode.ViewColumn.Two,
-                {
-                    enableScripts: true,
-                    retainContextWhenHidden: true
-                }
-            );
-
-            this.panel.onDidDispose(() => {
-                this.panel = undefined;
-            });
-        }
-
-        this.panel.title = `CFG: ${this.currentFunction} (${this.currentMode})`;
-        this.panel.webview.html = this.getWebviewContent();
-    }
-
-    /**
-     * Generate webview HTML content
-     */
-    private getWebviewContent(): string {
-        if (!this.currentData) {
-            return this.getHtml('No data available');
-        }
-
-        switch (this.currentMode) {
-            case CfgViewMode.Graph:
-                return this.getGraphView(this.currentData as CfgData);
-            case CfgViewMode.Paths:
-                return this.getPathsView(this.currentData as PathData);
-            case CfgViewMode.Dominators:
-                return this.getDominatorsView(this.currentData as DominatorData);
-            case CfgViewMode.Loops:
-                return this.getLoopsView(this.currentData as LoopData);
-        }
-    }
-
-    /**
-     * Generate CFG graph visualization HTML
-     */
-    private getGraphView(data: CfgData): string {
-        const blocks = data.blocks.map(b => {
-            const entry = b.is_entry ? ' [ENTRY]' : '';
-            const exit = b.is_exit ? ' [EXIT]' : '';
-            return `Block ${b.id}${entry}${exit}: lines ${b.line_start}-${b.line_end}`;
-        }).join('\n');
-
-        const edges = data.edges.map(e => {
-            return `${e.from} -> ${e.to} (${e.kind})`;
-        }).join('\n');
-
-        return this.getHtml(`
-            <h2>Control Flow Graph</h2>
-            <h3>${data.function}</h3>
-
-            <div class="section">
-                <h3>Blocks (${data.blocks.length})</h3>
-                <pre>${this.escapeHtml(blocks)}</pre>
-            </div>
-
-            <div class="section">
-                <h3>Edges (${data.edges.length})</h3>
-                <pre>${this.escapeHtml(edges)}</pre>
-            </div>
-
-            <div class="section">
-                <h3>Graph Visualization</h3>
-                <svg id="cfg-svg" width="100%" height="400"></svg>
-            </div>
-
-            <script>
-                (function() {
-                    const svg = document.getElementById('cfg-svg');
-                    const blocks = ${JSON.stringify(data.blocks)};
-                    const edges = ${JSON.stringify(data.edges)};
-
-                    // Simple hierarchical layout
-                    const levels = new Map();
-                    blocks.forEach(b => {
-                        if (!levels.has(b.line_start)) {
-                            levels.set(b.line_start, []);
-                        }
-                        levels.get(b.line_start).push(b);
-                    });
-
-                    const sortedLevels = Array.from(levels.keys()).sort((a, b) => a - b);
-                    const blockY = new Map();
-                    sortedLevels.forEach((line, i) => {
-                        levels.get(line).forEach(b => {
-                            blockY.set(b.id, i * 80 + 40);
-                        });
-                    });
-
-                    const blockX = new Map();
-                    const xPerLevel = 800 / Math.max(blocks.length, 1);
-                    blocks.forEach((b, i) => {
-                        blockX.set(b.id, i * xPerLevel + 50);
-                    });
-
-                    // Draw edges
-                    edges.forEach(e => {
-                        const x1 = blockX.get(e.from) || 0;
-                        const y1 = blockY.get(e.from) || 0;
-                        const x2 = blockX.get(e.to) || 0;
-                        const y2 = blockY.get(e.to) || 0;
-
-                        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-                        line.setAttribute('x1', x1 + 40);
-                        line.setAttribute('y1', y1);
-                        line.setAttribute('x2', x2 + 40);
-                        line.setAttribute('y2', y2);
-                        line.setAttribute('stroke', e.kind === 'true' ? '#4CAF50' : e.kind === 'false' ? '#f44336' : '#2196F3');
-                        line.setAttribute('stroke-width', '2');
-                        line.setAttribute('marker-end', 'url(#arrow)');
-                        svg.appendChild(line);
-                    });
-
-                    // Draw arrow marker
-                    const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-                    const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
-                    marker.setAttribute('id', 'arrow');
-                    marker.setAttribute('viewBox', '0 0 10 10');
-                    marker.setAttribute('refX', '10');
-                    marker.setAttribute('refY', '5');
-                    marker.setAttribute('markerWidth', '6');
-                    marker.setAttribute('markerHeight', '6');
-                    marker.setAttribute('orient', 'auto');
-
-                    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                    path.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
-                    path.setAttribute('fill', '#666');
-                    marker.appendChild(path);
-                    defs.appendChild(marker);
-                    svg.appendChild(defs);
-
-                    // Draw blocks
-                    blocks.forEach(b => {
-                        const x = blockX.get(b.id) || 0;
-                        const y = blockY.get(b.id) || 0;
-
-                        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-
-                        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-                        rect.setAttribute('x', x);
-                        rect.setAttribute('y', y - 20);
-                        rect.setAttribute('width', '80');
-                        rect.setAttribute('height', '40');
-                        rect.setAttribute('fill', b.is_entry ? '#4CAF50' : b.is_exit ? '#f44336' : '#2196F3');
-                        rect.setAttribute('rx', '5');
-                        g.appendChild(rect);
-
-                        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-                        text.setAttribute('x', x + 40);
-                        text.setAttribute('y', y + 5);
-                        text.setAttribute('text-anchor', 'middle');
-                        text.setAttribute('fill', 'white');
-                        text.setAttribute('font-size', '12');
-                        text.textContent = 'B' + b.id;
-                        g.appendChild(text);
-
-                        svg.appendChild(g);
-                    });
-                })();
-            </script>
-        `);
-    }
-
-    /**
-     * Generate execution paths HTML
-     */
-    private getPathsView(data: PathData): string {
-        const paths = data.paths.map((p, i) => {
-            const blocks = p.blocks.map(b => `B${b}`).join(' → ');
-            return `<li>Path ${i + 1} (${p.length} blocks): ${blocks}</li>`;
-        }).join('\n');
-
-        return this.getHtml(`
-            <h2>Execution Paths</h2>
-            <h3>${data.function}</h3>
-            <p>Total paths: ${data.paths.length}</p>
-            <ul>${paths}</ul>
-        `);
-    }
-
-    /**
-     * Generate dominators HTML
-     */
-    private getDominatorsView(data: DominatorData): string {
-        const doms = data.dominators.map((domSet, i) => {
-            const doms = domSet.map(d => `B${d}`).join(', ');
-            return `<li>B${i}: { ${doms} }</li>`;
-        }).join('\n');
-
-        return this.getHtml(`
-            <h2>Dominator Tree</h2>
-            <h3>${data.function}</h3>
-            <ul>${doms}</ul>
-        `);
-    }
-
-    /**
-     * Generate loops HTML
-     */
-    private getLoopsView(data: LoopData): string {
-        const loops = data.loops.map((l, i) => {
-            const blocks = l.blocks.map(b => `B${b}`).join(', ');
-            return `<li>Loop ${i + 1}: Header B${l.header}, Depth ${l.depth}, Blocks [${blocks}]</li>`;
-        }).join('\n');
-
-        return this.getHtml(`
-            <h2>Natural Loops</h2>
-            <h3>${data.function}</h3>
-            <p>Total loops: ${data.loops.length}</p>
-            <ul>${loops}</ul>
-        `);
-    }
-
-    /**
-     * Base HTML template
-     */
-    private getHtml(body: string): string {
-        return `<!DOCTYPE html>
-<html>
+  private _getHtmlForWebview(webview: vscode.Webview): string {
+    // Use d3-graphviz for rendering
+    return `<!DOCTYPE html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voyager CFG</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/d3-graphviz@5.0.2/build/d3-graphviz.js"></script>
     <style>
         body {
             font-family: var(--vscode-font-family);
-            font-size: var(--vscode-font-size);
-            color: var(--vscode-foreground);
             background-color: var(--vscode-editor-background);
-            padding: 20px;
-        }
-        h2 {
-            color: var(--vscode-textLink-foreground);
-            border-bottom: 1px solid var(--vscode-panel-border);
-            padding-bottom: 10px;
-        }
-        h3 {
-            color: var(--vscode-foreground);
-            margin-top: 20px;
-        }
-        .section {
-            margin: 20px 0;
-        }
-        pre {
-            background-color: var(--vscode-textCodeBlock-background);
+            color: var(--vscode-editor-foreground);
+            margin: 0;
             padding: 10px;
-            border-radius: 4px;
-            overflow-x: auto;
         }
-        code {
-            font-family: var(--vscode-editor-font-family);
-            font-size: var(--vscode-editor-font-size);
-        }
-        ul {
-            list-style-type: none;
-            padding-left: 0;
-        }
-        li {
-            padding: 8px 0;
-            border-bottom: 1px solid var(--vscode-panel-border);
-        }
-        li:hover {
-            background-color: var(--vscode-list-hoverBackground);
-        }
-        svg {
-            background-color: var(--vscode-editor-background);
+        #controls {
+            margin-bottom: 10px;
+            padding: 10px;
+            background: var(--vscode-panel-background);
             border: 1px solid var(--vscode-panel-border);
-            border-radius: 4px;
+        }
+        #controls input {
+            padding: 5px 10px;
+            background: var(--vscode-input-background);
+            color: var(--vscode-input-foreground);
+            border: 1px solid var(--vscode-input-border);
+            margin-right: 10px;
+        }
+        #controls button {
+            padding: 5px 15px;
+            background: var(--vscode-button-background);
+            color: var(--vscode-button-foreground);
+            border: none;
+            cursor: pointer;
+            margin-right: 5px;
+        }
+        #controls button:hover {
+            background: var(--vscode-button-hoverBackground);
+        }
+        #graph {
+            width: 100%;
+            height: calc(100vh - 100px);
+            overflow: auto;
+        }
+        #error {
+            color: var(--vscode-errorForeground);
+            padding: 20px;
+            display: none;
+        }
+        #loading {
+            text-align: center;
+            padding: 50px;
+            display: none;
         }
     </style>
 </head>
 <body>
-    ${body}
+    <div id="controls">
+        <input type="text" id="functionInput" placeholder="Enter function name..." />
+        <button onclick="loadFunction()">Show CFG</button>
+        <button onclick="showPaths()">Show Paths</button>
+    </div>
+    <div id="loading">Loading...</div>
+    <div id="error"></div>
+    <div id="graph"></div>
+
+    <script>
+        const vscode = acquireVsCodeApi();
+        let currentFunction = '';
+
+        function loadFunction() {
+            const input = document.getElementById('functionInput');
+            const functionName = input.value.trim();
+            if (functionName) {
+                currentFunction = functionName;
+                showLoading(true);
+                vscode.postMessage({
+                    command: 'loadFunction',
+                    functionName: functionName
+                });
+            }
+        }
+
+        function showPaths() {
+            if (currentFunction) {
+                vscode.postMessage({
+                    command: 'showPaths',
+                    functionName: currentFunction
+                });
+            } else {
+                showError('Please load a function first');
+            }
+        }
+
+        function showLoading(show) {
+            document.getElementById('loading').style.display = show ? 'block' : 'none';
+            document.getElementById('graph').style.display = show ? 'none' : 'block';
+        }
+
+        function showError(message) {
+            const errorDiv = document.getElementById('error');
+            errorDiv.textContent = message;
+            errorDiv.style.display = 'block';
+            document.getElementById('graph').style.display = 'none';
+            showLoading(false);
+        }
+
+        function renderGraph(dot) {
+            document.getElementById('error').style.display = 'none';
+            document.getElementById('graph').style.display = 'block';
+            showLoading(false);
+
+            d3.select("#graph").graphviz()
+                .renderDot(dot);
+        }
+
+        // Handle messages from extension
+        window.addEventListener('message', event => {
+            const message = event.data;
+            
+            switch (message.command) {
+                case 'showGraph':
+                    document.getElementById('functionInput').value = message.functionName;
+                    currentFunction = message.functionName;
+                    renderGraph(message.dot);
+                    break;
+                case 'showError':
+                    showError(message.text);
+                    break;
+            }
+        });
+
+        // Load on Enter key
+        document.getElementById('functionInput').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                loadFunction();
+            }
+        });
+    </script>
 </body>
 </html>`;
-    }
+  }
 
-    /**
-     * Escape HTML entities
-     */
-    private escapeHtml(text: string): string {
-        const map: Record<string, string> = {
-            '&': '&amp;',
-            '<': '&lt;',
-            '>': '&gt;',
-            '"': '&quot;',
-            "'": '&#039;'
-        };
-        return text.replace(/[&<>"']/g, m => map[m]);
-    }
+  public dispose() {
+    CfgPanel.currentPanel = undefined;
 
-    /**
-     * Check if mirage binary exists
-     */
-    private checkBinary(): boolean {
-        const miragePath = getBinaryPath('mirage');
-        if (!existsSync(miragePath)) {
-            vscode.window.showErrorMessage(
-                `mirage binary not found at: ${miragePath}`,
-                'Check Binaries'
-            );
-            return false;
-        }
-        return true;
-    }
+    this._panel.dispose();
 
-    /**
-     * Dispose resources
-     */
-    dispose(): void {
-        this.panel?.dispose();
-        this.outputChannel.dispose();
+    while (this._disposables.length) {
+      const x = this._disposables.pop();
+      if (x) {
+        x.dispose();
+      }
     }
+  }
 }

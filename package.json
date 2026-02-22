@@ -1,249 +1,232 @@
 {
   "name": "voyager",
-  "displayName": "Voyager - Code Intelligence for SQLiteGraph",
-  "description": "Graph-aware code exploration powered by Magellan, llmgrep, Mirage, and splice",
-  "version": "0.0.1",
-  "publisher": "oldnordic",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/oldnordic/voyager"
-  },
+  "displayName": "Voyager - Code Graph Explorer",
+  "description": "Visual code graph explorer for Rust, C, C++, and Java",
+  "version": "0.1.0",
+  "publisher": "voyager",
+  "license": "MIT",
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.74.0"
   },
   "categories": [
     "Programming Languages",
-    "Other"
+    "Visualization",
+    "Debuggers"
   ],
   "keywords": [
-    "code-intelligence",
-    "graph",
-    "search",
-    "refactoring",
+    "code graph",
+    "ast",
     "cfg",
-    "call-graph",
-    "magellan",
-    "llmgrep",
-    "mirage",
-    "splice"
+    "call graph",
+    "rust",
+    "c",
+    "cpp",
+    "java"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onLanguage:rust",
+    "onLanguage:c",
+    "onLanguage:cpp",
+    "onLanguage:java",
+    "onCommand:voyager.initialize",
+    "onCommand:voyager.search"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "voyager.monitor.start",
-        "title": "Start Magellan Watcher",
-        "category": "Voyager"
+        "command": "voyager.initialize",
+        "title": "Initialize Project",
+        "category": "Voyager",
+        "icon": "$(database)"
       },
       {
-        "command": "voyager.monitor.stop",
-        "title": "Stop Magellan Watcher",
-        "category": "Voyager"
+        "command": "voyager.refreshDatabase",
+        "title": "Refresh Database",
+        "category": "Voyager",
+        "icon": "$(refresh)"
       },
       {
-        "command": "voyager.search.open",
+        "command": "voyager.search",
         "title": "Search Code Graph",
-        "category": "Voyager"
+        "category": "Voyager",
+        "icon": "$(search)"
       },
       {
-        "command": "voyager.search.byKind",
-        "title": "Search by Kind (Function/Class/etc)",
-        "category": "Voyager"
+        "command": "voyager.clearSearch",
+        "title": "Clear Search",
+        "category": "Voyager",
+        "icon": "$(clear-all)"
       },
       {
-        "command": "voyager.search.byPath",
-        "title": "Search in Path",
-        "category": "Voyager"
+        "command": "voyager.showCfg",
+        "title": "Show Control Flow Graph",
+        "category": "Voyager",
+        "icon": "$(git-branch)"
       },
       {
-        "command": "voyager.search.references",
-        "title": "Search References",
-        "category": "Voyager"
+        "command": "voyager.findReferences",
+        "title": "Find References",
+        "category": "Voyager",
+        "icon": "$(references)"
       },
       {
-        "command": "voyager.search.calls",
-        "title": "Search Call Graph",
-        "category": "Voyager"
+        "command": "voyager.showImpact",
+        "title": "Show Impact Analysis",
+        "category": "Voyager",
+        "icon": "$(graph)"
       },
       {
-        "command": "voyager.magellan.find",
-        "title": "Find Symbol",
-        "category": "Voyager"
+        "command": "voyager.refreshMonitor",
+        "title": "Refresh",
+        "category": "Voyager",
+        "icon": "$(refresh)"
       },
       {
-        "command": "voyager.magellan.refsIn",
-        "title": "Find Incoming References",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.magellan.refsOut",
-        "title": "Find Outgoing References",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.magellan.listSymbols",
-        "title": "List Symbols in File",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.magellan.cycles",
-        "title": "Find Cycles in Call Graph",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.magellan.reachable",
-        "title": "Find Reachable Symbols",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.magellan.deadCode",
-        "title": "Find Dead Code",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.cfg.open",
-        "title": "Show CFG",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.cfg.graph",
-        "title": "Show CFG Graph",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.cfg.paths",
-        "title": "Show Execution Paths",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.cfg.dominators",
-        "title": "Show Dominators",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.cfg.loops",
-        "title": "Show Loops",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.mirage.blastZone",
-        "title": "Show Blast Zone (Impact Analysis)",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.mirage.sliceForward",
-        "title": "Forward Slice",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.mirage.sliceBackward",
-        "title": "Backward Slice",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.mirage.hotspots",
-        "title": "Find Hotspots (Risky Functions)",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.splice.patch",
-        "title": "Patch Function Body",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.rename.symbol",
-        "title": "Rename Symbol (Graph-Aware)",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.rename.quick",
-        "title": "Quick Rename Symbol",
-        "category": "Voyager"
-      },
-      {
-        "command": "voyager.binaries.check",
-        "title": "Check CLI Binaries",
+        "command": "voyager.showOutput",
+        "title": "Show Output",
         "category": "Voyager"
       }
     ],
-    "views": {
-      "voyager-explorer": [
+    "menus": {
+      "commandPalette": [
         {
-          "id": "voyager.monitor",
-          "name": "Monitor"
+          "command": "voyager.initialize",
+          "when": "workspaceHasFolders"
         },
         {
+          "command": "voyager.search"
+        },
+        {
+          "command": "voyager.showCfg"
+        },
+        {
+          "command": "voyager.findReferences"
+        },
+        {
+          "command": "voyager.showImpact"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "voyager.findReferences",
+          "group": "navigation@1",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "voyager.showCfg",
+          "group": "navigation@2",
+          "when": "editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == java"
+        },
+        {
+          "command": "voyager.showImpact",
+          "group": "navigation@3",
+          "when": "editorHasSelection"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "voyager.refreshMonitor",
+          "when": "view == voyager.monitor",
+          "group": "navigation"
+        },
+        {
+          "command": "voyager.search",
+          "when": "view == voyager.searchResults",
+          "group": "navigation"
+        },
+        {
+          "command": "voyager.clearSearch",
+          "when": "view == voyager.searchResults",
+          "group": "navigation"
+        }
+      ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "voyager.monitor",
+          "name": "Voyager Monitor",
+          "when": "workspaceHasFolders",
+          "icon": "$(eye)"
+        }
+      ],
+      "panel": [
+        {
           "id": "voyager.searchResults",
-          "name": "Search Results"
+          "name": "Search Results",
+          "icon": "$(search)",
+          "when": "workspaceHasFolders"
         }
       ]
     },
     "viewsContainers": {
-      "activitybar": [
+      "panel": [
         {
-          "id": "voyager-explorer",
+          "id": "voyagerPanel",
           "title": "Voyager",
-          "icon": "resources/voyager-icon.svg"
+          "icon": "$(git-branch)"
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "voyager.search",
+        "key": "ctrl+shift+f",
+        "mac": "cmd+shift+f",
+        "when": "editorTextFocus && (editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == java)"
+      },
+      {
+        "command": "voyager.showCfg",
+        "key": "ctrl+shift+g",
+        "mac": "cmd+shift+g",
+        "when": "editorTextFocus && (editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == java)"
+      }
+    ],
     "configuration": {
       "title": "Voyager",
       "properties": {
-        "voyager.bundledBinaries": {
+        "voyager.databasePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to codegraph database (leave empty for auto-detect)"
+        },
+        "voyager.autoIndex": {
           "type": "boolean",
           "default": true,
-          "description": "Use bundled CLI binaries (default: true). Set to false to use system-installed binaries."
+          "description": "Automatically re-index files on save"
         },
-        "voyager.magellan.path": {
-          "type": "string",
-          "default": null,
-          "description": "Path to magellan binary (overrides bundled)."
-        },
-        "voyager.llmgrep.path": {
-          "type": "string",
-          "default": null,
-          "description": "Path to llmgrep binary (overrides bundled)."
-        },
-        "voyager.mirage.path": {
-          "type": "string",
-          "default": null,
-          "description": "Path to mirage binary (overrides bundled)."
-        },
-        "voyager.splice.path": {
-          "type": "string",
-          "default": null,
-          "description": "Path to splice binary (overrides bundled)."
-        },
-        "voyager.database.path": {
-          "type": "string",
-          "default": ".codemcp/codegraph.db",
-          "description": "Path to SQLiteGraph database"
-        },
-        "voyager.watch.root": {
-          "type": "string",
-          "default": "./src",
-          "description": "Root directory for Magellan watcher"
+        "voyager.showNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show notifications for long operations"
         }
       }
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
-    "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify --watch",
-    "prepare": "npm run compile",
-    "binaries:build:linux": "bash scripts/build-binaries.sh linux",
-    "binaries:build:windows": "bash scripts/build-binaries.sh windows",
-    "binaries:build:all": "npm run binaries:build:linux && npm run binaries:build:windows"
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "lint": "eslint src --ext ts",
+    "package": "vsce package",
+    "test": "node ./out/test/runTest.js"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "@types/vscode": "^1.80.0",
-    "esbuild": "^0.20.0",
-    "@vscode/vsce": "^2.0.0"
+    "@types/node": "^18.x",
+    "@types/vscode": "^1.74.0",
+    "@typescript-eslint/eslint-plugin": "^5.45.0",
+    "@typescript-eslint/parser": "^5.45.0",
+    "eslint": "^8.28.0",
+    "typescript": "^4.9.4",
+    "@vscode/vsce": "^2.15.0"
+  },
+  "dependencies": {
+    "tree-sitter": "^0.20.2",
+    "tree-sitter-rust": "^0.20.4",
+    "tree-sitter-c": "^0.20.6",
+    "tree-sitter-cpp": "^0.20.3",
+    "tree-sitter-java": "^0.20.2",
+    "lru-cache": "^10.0.1"
   }
 }

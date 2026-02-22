@@ -3,18 +3,18 @@
  * Only 4 languages: Rust, C, C++, Java
  */
 
-import * as Parser from 'tree-sitter';
+import Parser from 'tree-sitter';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { SupportedLanguage, getParserName } from './language';
 
 // Cache for loaded parsers
-const parserCache = new Map<SupportedLanguage, Parser>();
+const parserCache = new Map<SupportedLanguage, typeof Parser.prototype>();
 
 /**
  * Get or load tree-sitter parser for a language
  */
-export async function getParser(language: SupportedLanguage): Promise<Parser> {
+export async function getParser(language: SupportedLanguage): Promise<typeof Parser.prototype> {
   // Return cached parser if available
   if (parserCache.has(language)) {
     return parserCache.get(language)!;
@@ -65,7 +65,7 @@ async function loadParserModule(language: SupportedLanguage): Promise<any> {
 export async function parseSource(
   language: SupportedLanguage,
   sourceCode: string
-): Promise<Parser.Tree> {
+): Promise<ReturnType<typeof Parser.prototype.parse>> {
   const parser = await getParser(language);
   return parser.parse(sourceCode);
 }

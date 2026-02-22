@@ -1,299 +1,243 @@
+/**
+ * Monitor Panel - Shows database status and watcher controls
+ */
+
 import * as vscode from 'vscode';
-import { MagellanRunner } from './cliRunner';
-import { getBinaryPath } from './platform';
-import { existsSync } from 'fs';
+import { CliRunner, MagellanRunner } from './cliRunner';
 
-/**
- * Watcher state
- */
-export enum WatcherState {
-    Stopped = 'stopped',
-    Starting = 'starting',
-    Running = 'running',
-    Stopping = 'stopping',
-    Error = 'error'
+interface WatcherState {
+  isRunning: boolean;
+  childProcess?: any;
+  startTime?: Date;
 }
 
-/**
- * Monitor data from Magellan status
- */
-export interface MonitorData {
-    platform: string;
-    watcherState: WatcherState;
-    database: {
-        exists: boolean;
-        files: number;
-        symbols: number;
-        references: number;
-        calls: number;
-        schema: string;
-    } | null;
-    watcher: {
-        pid?: number;
-        uptime?: string;
-    } | null;
+export class MonitorProvider implements vscode.TreeDataProvider<MonitorItem> {
+  private _onDidChangeTreeData: vscode.EventEmitter<MonitorItem | undefined | void> = new vscode.EventEmitter<MonitorItem | undefined | void>();
+  readonly onDidChangeTreeData: vscode.Event<MonitorItem | undefined | void> = this._onDidChangeTreeData.event;
+
+  private watcherState: WatcherState = { isRunning: false };
+  private magellan: MagellanRunner;
+  private refreshInterval?: NodeJS.Timeout;
+
+  constructor(private dbPath: string) {
+    this.magellan = new MagellanRunner(dbPath);
+    this.startRefreshInterval();
+  }
+
+  refresh(): void {
+    this._onDidChangeTreeData.fire();
+  }
+
+  private startRefreshInterval(): void {
+    // Refresh every 5 seconds when watching
+    this.refreshInterval = setInterval(() => {
+      if (this.watcherState.isRunning) {
+        this.refresh();
+      }
+    }, 5000);
+  }
+
+  dispose(): void {
+    if (this.refreshInterval) {
+      clearInterval(this.refreshInterval);
+    }
+    this.stopWatcher();
+  }
+
+  /**
+   * Called when a file is changed/saved
+   */
+  async onFileChanged(filePath: string): Promise<void> {
+    // For now just refresh the view
+    // In the future, could trigger incremental re-indexing
+    this.refresh();
+  }
+
+  getTreeItem(element: MonitorItem): vscode.TreeItem {
+    return element;
+  }
+
+  async getChildren(element?: MonitorItem): Promise<MonitorItem[]> {
+    if (element) {
+      return [];
+    }
+
+    const items: MonitorItem[] = [];
+
+    // Watcher control
+    if (this.watcherState.isRunning) {
+      items.push(new MonitorItem(
+        'Watcher',
+        'Running',
+        vscode.TreeItemCollapsibleState.None,
+        {
+          command: 'voyager.monitor.stop',
+          title: 'Stop Watcher',
+          arguments: []
+        },
+        '$(debug-stop)'
+      ));
+      
+      if (this.watcherState.startTime) {
+        const duration = Math.floor((Date.now() - this.watcherState.startTime.getTime()) / 1000);
+        items.push(new MonitorItem(
+          'Duration',
+          `${Math.floor(duration / 60)}m ${duration % 60}s`,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(clock)'
+        ));
+      }
+    } else {
+      items.push(new MonitorItem(
+        'Watcher',
+        'Stopped',
+        vscode.TreeItemCollapsibleState.None,
+        {
+          command: 'voyager.monitor.start',
+          title: 'Start Watcher',
+          arguments: []
+        },
+        '$(debug-start)'
+      ));
+    }
+
+    items.push(new MonitorItem('', '', vscode.TreeItemCollapsibleState.None)); // Spacer
+
+    // Database stats
+    try {
+      const status = this.magellan.status();
+      if (status.success && status.data) {
+        const data = status.data as any;
+        
+        items.push(new MonitorItem(
+          'Database',
+          this.dbPath,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(database)'
+        ));
+
+        items.push(new MonitorItem(
+          'Files',
+          `${data.files || 0}`,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(file)'
+        ));
+
+        items.push(new MonitorItem(
+          'Symbols',
+          `${data.symbols || 0}`,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(symbol-class)'
+        ));
+
+        items.push(new MonitorItem(
+          'References',
+          `${data.references || 0}`,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(references)'
+        ));
+
+        items.push(new MonitorItem(
+          'Calls',
+          `${data.calls || 0}`,
+          vscode.TreeItemCollapsibleState.None,
+          undefined,
+          '$(call-incoming)'
+        ));
+      } else {
+        items.push(new MonitorItem(
+          'Database',
+          'Not indexed',
+          vscode.TreeItemCollapsibleState.None,
+          {
+            command: 'voyager.monitor.start',
+            title: 'Start Indexing',
+            arguments: []
+          },
+          '$(warning)'
+        ));
+      }
+    } catch (error) {
+      items.push(new MonitorItem(
+        'Error',
+        'Failed to load stats',
+        vscode.TreeItemCollapsibleState.None,
+        undefined,
+        '$(error)'
+      ));
+    }
+
+    return items;
+  }
+
+  async startWatcher(): Promise<void> {
+    if (this.watcherState.isRunning) {
+      vscode.window.showInformationMessage('Watcher is already running');
+      return;
+    }
+
+    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!workspaceRoot) {
+      vscode.window.showErrorMessage('No workspace folder open');
+      return;
+    }
+
+    try {
+      const runner = new CliRunner(this.dbPath);
+      const child = runner.spawnBackground('magellan', ['watch', '--root', workspaceRoot]);
+      
+      this.watcherState = {
+        isRunning: true,
+        childProcess: child,
+        startTime: new Date()
+      };
+
+      vscode.window.showInformationMessage('Magellan watcher started');
+      this.refresh();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to start watcher: ${error}`);
+    }
+  }
+
+  async stopWatcher(): Promise<void> {
+    if (!this.watcherState.isRunning) {
+      return;
+    }
+
+    try {
+      if (this.watcherState.childProcess) {
+        this.watcherState.childProcess.kill();
+      }
+      
+      this.watcherState = { isRunning: false };
+      vscode.window.showInformationMessage('Magellan watcher stopped');
+      this.refresh();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to stop watcher: ${error}`);
+    }
+  }
 }
 
-/**
- * Monitor Panel - Manages Magellan watcher and provides live updates
- */
-export class MonitorPanel {
-    private state: WatcherState = WatcherState.Stopped;
-    private watcherProcess: any = null;
-    private watcherPid?: number;
-    private watcherStartTime?: number;
-    private updateInterval?: NodeJS.Timeout;
-    private magellan: MagellanRunner;
-    private outputChannel: vscode.OutputChannel;
-
-    constructor() {
-        const config = vscode.workspace.getConfiguration('voyager');
-        const dbPath = config.get<string>('database.path') || '.codemcp/codegraph.db';
-        this.magellan = new MagellanRunner(dbPath);
-        this.outputChannel = vscode.window.createOutputChannel('Voyager Monitor');
+class MonitorItem extends vscode.TreeItem {
+  constructor(
+    public readonly label: string,
+    public readonly description: string,
+    public readonly collapsibleState: vscode.TreeItemCollapsibleState,
+    public readonly command?: vscode.Command,
+    public readonly icon?: string
+  ) {
+    super(label, collapsibleState);
+    this.description = description;
+    if (icon) {
+      this.iconPath = new vscode.ThemeIcon(icon.replace('$(', '').replace(')', ''));
     }
-
-    /**
-     * Get current monitor data
-     */
-    async getData(): Promise<MonitorData> {
-        const dbData = await this.getDatabaseStatus();
-        const watcherData = this.getWatcherData();
-
-        return {
-            platform: this.getPlatform(),
-            watcherState: this.state,
-            database: dbData,
-            watcher: watcherData
-        };
+    if (command) {
+      this.command = command;
     }
-
-    /**
-     * Start the Magellan watcher
-     */
-    async startWatcher(): Promise<boolean> {
-        if (this.state === WatcherState.Running) {
-            vscode.window.showInformationMessage('Watcher is already running');
-            return true;
-        }
-
-        this.state = WatcherState.Starting;
-        this.refresh();
-
-        const config = vscode.workspace.getConfiguration('voyager');
-        const rootPath = config.get<string>('watch.root') || './src';
-
-        // Check if magellan binary exists
-        const magellanPath = getBinaryPath('magellan');
-        if (!existsSync(magellanPath)) {
-            vscode.window.showErrorMessage(
-                `Magellan binary not found at: ${magellanPath}`,
-                'Check Binaries'
-            );
-            this.state = WatcherState.Error;
-            this.refresh();
-            return false;
-        }
-
-        try {
-            // Spawn watcher in background
-            this.watcherProcess = this.magellan.startWatcher(rootPath);
-            this.watcherPid = this.watcherProcess.pid;
-            this.watcherStartTime = Date.now();
-
-            this.outputChannel.appendLine(`Starting watcher: ${magellanPath} watch --root ${rootPath} --db ...`);
-            this.outputChannel.show(true);
-
-            // Start status update polling
-            this.startPolling();
-
-            this.state = WatcherState.Running;
-            this.refresh();
-
-            vscode.window.showInformationMessage(`Magellan watcher started on ${rootPath}`);
-            return true;
-
-        } catch (error: any) {
-            this.outputChannel.appendLine(`Failed to start watcher: ${error.message}`);
-            this.state = WatcherState.Error;
-            this.refresh();
-            vscode.window.showErrorMessage(`Failed to start watcher: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
-     * Stop the Magellan watcher
-     */
-    async stopWatcher(): Promise<boolean> {
-        if (this.state === WatcherState.Stopped) {
-            vscode.window.showInformationMessage('Watcher is not running');
-            return true;
-        }
-
-        this.state = WatcherState.Stopping;
-        this.refresh();
-
-        try {
-            if (this.watcherProcess) {
-                // Kill the watcher process using the child's built-in kill method
-                // This works cross-platform without spawning external processes
-                this.watcherProcess.kill('SIGTERM');
-
-                // Force kill if process doesn't exit gracefully within 5 seconds
-                const forceKillTimeout = setTimeout(() => {
-                    if (this.watcherProcess && !this.watcherProcess.killed) {
-                        this.watcherProcess.kill('SIGKILL');
-                    }
-                }, 5000);
-
-                // Clear the force kill timeout when process exits
-                this.watcherProcess.once('exit', () => {
-                    clearTimeout(forceKillTimeout);
-                });
-
-                this.watcherProcess = null;
-                this.watcherPid = undefined;
-                this.watcherStartTime = undefined;
-            }
-
-            this.stopPolling();
-
-            this.state = WatcherState.Stopped;
-            this.refresh();
-
-            vscode.window.showInformationMessage('Magellan watcher stopped');
-            return true;
-
-        } catch (error: any) {
-            this.outputChannel.appendLine(`Failed to stop watcher: ${error.message}`);
-            this.state = WatcherState.Error;
-            this.refresh();
-            vscode.window.showErrorMessage(`Failed to stop watcher: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
-     * Toggle watcher on/off
-     */
-    async toggleWatcher(): Promise<boolean> {
-        if (this.state === WatcherState.Running) {
-            return this.stopWatcher();
-        } else {
-            return this.startWatcher();
-        }
-    }
-
-    /**
-     * Get database status from Magellan
-     */
-    private async getDatabaseStatus(): Promise<MonitorData['database']> {
-        const result = this.magellan.status();
-
-        if (result.success && result.data) {
-            const data = result.data;
-            return {
-                exists: true,
-                files: data.files,
-                symbols: data.symbols,
-                references: data.references,
-                calls: data.calls,
-                schema: data.schema_version
-            };
-        }
-
-        return null;
-    }
-
-    /**
-     * Get watcher data
-     */
-    private getWatcherData(): MonitorData['watcher'] {
-        if (this.state === WatcherState.Running && this.watcherStartTime) {
-            const uptime = Date.now() - this.watcherStartTime;
-            const uptimeStr = this.formatUptime(uptime);
-
-            return {
-                pid: this.watcherPid,
-                uptime: uptimeStr
-            };
-        }
-        return null;
-    }
-
-    /**
-     * Start polling for status updates
-     */
-    private startPolling(): void {
-        // Update every 2 seconds
-        this.updateInterval = setInterval(() => {
-            this.refresh();
-        }, 2000);
-    }
-
-    /**
-     * Stop polling
-     */
-    private stopPolling(): void {
-        if (this.updateInterval) {
-            clearInterval(this.updateInterval);
-            this.updateInterval = undefined;
-        }
-    }
-
-    /**
-     * Refresh the monitor panel (fires tree data change event)
-     */
-    private refresh(): void {
-        this._onDidChangeEmitter.fire(undefined);
-    }
-
-    /**
-     * Event emitter for tree data changes
-     */
-    private _onDidChangeEmitter = new vscode.EventEmitter<undefined>();
-    readonly onDidChangeEmitter = this._onDidChangeEmitter.event;
-    readonly onDidChangeTreeData = this._onDidChangeEmitter.event;
-
-    /**
-     * Get platform name
-     */
-    private getPlatform(): string {
-        const platform = process.platform;
-        switch (platform) {
-            case 'win32': return 'Windows';
-            case 'darwin': return 'macOS';
-            case 'linux': return 'Linux';
-            default: return platform;
-        }
-    }
-
-    /**
-     * Format uptime in human-readable form
-     */
-    private formatUptime(ms: number): string {
-        const seconds = Math.floor(ms / 1000);
-        const minutes = Math.floor(seconds / 60);
-        const hours = Math.floor(minutes / 60);
-
-        if (hours > 0) {
-            return `${hours}h ${minutes % 60}m ${seconds % 60}s`;
-        } else if (minutes > 0) {
-            return `${minutes}m ${seconds % 60}s`;
-        } else {
-            return `${seconds}s`;
-        }
-    }
-
-    /**
-     * Dispose resources
-     */
-    dispose(): void {
-        this.stopPolling();
-        if (this.watcherProcess && this.state === WatcherState.Running) {
-            this.stopWatcher();
-        }
-        this.outputChannel.dispose();
-    }
+  }
 }

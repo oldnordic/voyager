@@ -234,7 +234,7 @@ export class CliRunner {
     /**
      * Handle CLI errors and return CliResult
      */
-    private handleError(error: any, tool: string): CliResult<never> {
+    private handleError(error: any, tool: 'magellan' | 'llmgrep' | 'mirage' | 'splice'): CliResult<never> {
         // Check if the binary exists
         const { existsSync } = require('fs');
         const binaryPath = getBinaryPath(tool);
@@ -293,7 +293,7 @@ export class MagellanRunner extends CliRunner {
     /**
      * Start watcher
      */
-    startWatcher(rootPath: string): { ChildProcess } {
+    startWatcher(rootPath: string): any {
         return this.spawnBackground('magellan', ['watch', '--root', rootPath]);
     }
 
@@ -304,6 +304,22 @@ export class MagellanRunner extends CliRunner {
         const args = ['find', '--name', name];
         if (options?.path) {
             args.push('--path', options.path);
+        }
+        return this.runSync('magellan', args);
+    }
+
+    /**
+     * Initialize database
+     */
+    init(rootPath: string, include?: string[], force?: boolean): CliResult<{ symbol_count: number }> {
+        const args = ['init', '--root', rootPath];
+        if (include) {
+            for (const path of include) {
+                args.push('--include', path);
+            }
+        }
+        if (force) {
+            args.push('--force');
         }
         return this.runSync('magellan', args);
     }
@@ -378,6 +394,17 @@ export class MirageRunner extends CliRunner {
      */
     loops(functionName: string): CliResult<LoopData> {
         return this.runSync('mirage', ['loops', '--function', functionName]);
+    }
+
+    /**
+     * Get impact analysis for a symbol
+     */
+    impact(symbolName: string, depth?: number): CliResult<{ affected_symbols: any[], impact_level: string }> {
+        const args = ['impact', '--symbol', symbolName];
+        if (depth) {
+            args.push('--depth', depth.toString());
+        }
+        return this.runSync('mirage', args);
     }
 }
 

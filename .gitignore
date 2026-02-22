@@ -1,39 +1,36 @@
-# Node.js
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-package-lock.json
-yarn.lock
-
-# TypeScript
+# Compiled output
 out/
 dist/
-*.tsbuildinfo
-
-# VSCode
-.vscode/
 *.vsix
 
-# Testing
-test-projects/
+# Dependencies
+node_modules/
 
-# OS
-.DS_Store
-Thumbs.db
+# VSCode
+.vscode-test/
+*.code-workspace
 
-# IDE
+# IDEs
 .idea/
 *.swp
 *.swo
 *~
 
-# Logs
-logs/
-*.log
+# OS
+.DS_Store
+Thumbs.db
 
-# Runtime
-.codemcp/
-*.db
-*.db-shm
-*.db-wal
+# Logs
+*.log
+npm-debug.log*
+
+# Testing
+coverage/
+.nyc_output/
+
+# Build artifacts
+binaries/*/parsers/
+*.node
+
+# Local config (don't commit personal settings)
+.vscode/settings.json
